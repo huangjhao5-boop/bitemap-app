@@ -1,4 +1,5 @@
 import { detectCity, CITY_COORDS } from './geo';
+import { loadFirebaseModules } from './firebase';
 export { detectCity };
 
 export interface PlaceSearchResult {
@@ -13,7 +14,7 @@ export interface PlaceSearchResult {
   googleSearchUrl: string;
   priceRange: '$' | '$$' | '$$$' | '$$$$';
   rawType?: string;
-  source?: 'photon' | 'nominatim' | 'google_share' | 'custom' | 'gsi' | 'overpass';
+  source?: 'photon' | 'nominatim' | 'google_share' | 'custom' | 'gsi' | 'overpass' | 'google_maps';
   /** true = 座標只是概略位置（例如城市中心或使用者所在地），並非店家實際位置 */
   approx?: boolean;
 }
@@ -21,6 +22,108 @@ export interface PlaceSearchResult {
 export interface GeoBias {
   lat: number;
   lng: number;
+}
+
+/** Cloudflare Worker 代理（workers/maps-search）。未設定時 Google 搜尋停用，OSM 流程不變。 */
+const MAPS_SEARCH_ENDPOINT = import.meta.env.VITE_MAPS_SEARCH_API_URL as string | undefined;
+
+interface MapsWorkerPlace {
+  placeId: string;
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  googleMapsUrl: string;
+  priceLevel: '$' | '$$' | '$$$' | '$$$$';
+}
+
+async function getMapsWorkerToken(): Promise<string | null> {
+  try {
+    const fb = await loadFirebaseModules();
+    if (!fb) return null;
+    let user = fb.auth.currentUser;
+    if (!user && fb.authMod.signInAnonymously) {
+      const credential = await fb.authMod.signInAnonymously(fb.auth);
+      user = credential.user;
+    }
+    if (!user) return null;
+    return await user.getIdToken();
+  } catch (e) {
+    console.warn('Maps worker auth failed', e);
+    return null;
+  }
+}
+
+function toPlaceSearchResult(place: MapsWorkerPlace): PlaceSearchResult | null {
+  if (!place.name || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)) return null;
+  const city = detectCity(`${place.address} ${place.name}`, '');
+  return {
+    id: `gmaps_${place.placeId}`,
+    name: place.name,
+    category: guessCategory(place.name),
+    city: city || '',
+    address: place.address || `${city} (查無詳細門牌)`,
+    lat: place.lat,
+    lng: place.lng,
+    googleMapsUrl: place.googleMapsUrl,
+    googleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`${place.name} ${city} 美食 評價`)}`,
+    priceRange: place.priceLevel,
+    source: 'google_maps',
+  };
+}
+
+/**
+ * Google 搜尋（經 Worker 代理）。任何一步失敗都回 []，
+ * 呼叫端照常用 OSM 結果，不影響現有流程。
+ */
+async function searchGoogleMapsViaWorker(
+  query: string,
+  bias?: GeoBias,
+): Promise<PlaceSearchResult[]> {
+  if (!MAPS_SEARCH_ENDPOINT) return [];
+  try {
+    const token = await getMapsWorkerToken();
+    if (!token) return [];
+    const res = await fetch(`${MAPS_SEARCH_ENDPOINT.replace(/\/$/, '')}/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        textQuery: query,
+        languageCode: 'zh-TW',
+        ...(bias ? { lat: bias.lat, lng: bias.lng } : {}),
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { places?: MapsWorkerPlace[] };
+    if (!Array.isArray(data.places)) return [];
+    return data.places.map(toPlaceSearchResult).filter((p): p is PlaceSearchResult => p !== null);
+  } catch (e) {
+    console.warn('Google Maps worker search failed', e);
+    return [];
+  }
+}
+
+/** Google Maps 分享連結 → 單一店家（經 Worker 代理；失敗回 null 走舊流程）。 */
+async function resolveGoogleMapsUrlViaWorker(url: string): Promise<PlaceSearchResult | null> {
+  if (!MAPS_SEARCH_ENDPOINT) return null;
+  try {
+    const token = await getMapsWorkerToken();
+    if (!token) return null;
+    const res = await fetch(`${MAPS_SEARCH_ENDPOINT.replace(/\/$/, '')}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ url }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { place?: MapsWorkerPlace | null };
+    if (!data.place) return null;
+    return toPlaceSearchResult(data.place);
+  } catch (e) {
+    console.warn('Google Maps worker resolve failed', e);
+    return null;
+  }
 }
 
 const JP_CHARS = /[\u3040-\u30ff]|[都道府県市区町村]/;
@@ -509,6 +612,10 @@ export async function resolveGooglePlaceUrl(urlStr: string): Promise<PlaceSearch
   // Case 3: Live Dynamic HTML Resolver for Short URLs (share.google, maps.app.goo.gl, goo.gl/maps)
   const isShortLink = /share\.google|maps\.app\.goo\.gl|goo\.gl\/maps/i.test(str);
   if (isShortLink || !placeName) {
+    // Worker 優先：官方 resolveMapsUrls（免計費）取代公用 proxy 展開
+    const workerPlace = await resolveGoogleMapsUrlViaWorker(str);
+    if (workerPlace) return workerPlace;
+
     // 使用 allorigins.win/get (JSON 包裝版，UTF-8 安全) 避免亂碼
     // /raw 直接傳原始 bytes，瀏覽器可能用錯誤 encoding 解讀
     // /get 回傳 JSON { contents: '...' }，contents 已是 UTF-8 字串
@@ -986,14 +1093,21 @@ export async function searchGooglePlacesOnline(
     ? overpassNearbySearch(nameOnly || cleanQ, bias)
     : Promise.resolve([]);
 
+  // Google 搜尋（經 Worker 代理；未設定或失敗時回 []，不影響 OSM 流程）
+  const googlePromise: Promise<PlaceSearchResult[]> = searchGoogleMapsViaWorker(cleanQ, bias);
+
   let [photonRes, nominatimRes] = await Promise.all([photonSearch(cleanQ), nominatimSearch(cleanQ)]);
   if (photonRes.length + nominatimRes.length === 0 && nameOnly && nameOnly !== cleanQ) {
     [photonRes, nominatimRes] = await Promise.all([photonSearch(nameOnly), nominatimSearch(nameOnly)]);
   }
-  const [overpassRes, addressRes] = await Promise.all([overpassPromise, addressPromise]);
+  const [overpassRes, addressRes, googleRes] = await Promise.all([
+    overpassPromise,
+    addressPromise,
+    googlePromise,
+  ]);
 
-  // Merge and deduplicate（Overpass 是「店名 + 附近」命中，排在最前面）
-  [...overpassRes, ...addressRes, ...photonRes, ...nominatimRes].forEach((item) => {
+  // Merge and deduplicate（Overpass 是「店名 + 附近」命中，排在最前面；Google 次之）
+  [...overpassRes, ...addressRes, ...googleRes, ...photonRes, ...nominatimRes].forEach((item) => {
     const key = (item.name + '_' + item.city).toLowerCase().replace(/\s/g, '');
     if (!seenKeys.has(key)) {
       seenKeys.add(key);

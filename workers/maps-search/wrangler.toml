@@ -1,0 +1,20 @@
+name = "bitemap-maps-search"
+main = "src/index.ts"
+compatibility_date = "2026-09-29"
+
+[vars]
+APP_ORIGIN = "https://huangjhao5-boop.github.io"
+
+# Per-user rate limit, same pattern as workers/gemini-ocr.
+# 1. Create the limiter first (Cloudflare Dashboard -> Workers & Pages ->
+#    bitemap-maps-search -> Settings -> Rate Limiting, or `wrangler` CLI),
+#    then replace the placeholder below with its namespace_id.
+# 2. Until then the Worker still works (the limiter binding is optional in
+#    src/index.ts); auth + Origin check still apply.
+[[ratelimits]]
+binding = "MAPS_LIMITER"
+namespace_id = "REPLACE_WITH_YOUR_LIMITER_NAMESPACE_ID"
+
+[ratelimits.simple]
+limit = 30
+period = 60
