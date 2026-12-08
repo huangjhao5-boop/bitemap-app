@@ -35,6 +35,8 @@ jobs:
       - name: Build
         env:
           VITE_GEMINI_OCR_API_URL: ${{ vars.GEMINI_OCR_API_URL }}
+          # Public Worker endpoint (not a secret); enables Google Maps search in placeSearch.ts.
+          VITE_MAPS_SEARCH_API_URL: https://bitemap-maps-search.huangjhao5.workers.dev
         run: npm run build
 
 
