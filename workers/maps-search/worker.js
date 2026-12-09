@@ -109,7 +109,7 @@ async function handleSearch(env, body) {
     const lng = typeof body.lng === 'number' ? body.lng : Number.NaN;
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
         request.locationBias = {
-            circle: { center: { latitude: lat, longitude: lng }, radiusMeters: 25000 },
+            circle: { center: { latitude: lat, longitude: lng }, radius: 25000 },
         };
     }
     const res = await googleFetch(env, 'https://places.googleapis.com/v1/places:searchText', request, SEARCH_FIELD_MASK);
