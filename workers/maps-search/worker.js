@@ -27,8 +27,8 @@
  * Pattern copied from workers/gemini-ocr: Origin check, Firebase ID token
  * verification, per-user rate limit. The API key never leaves this Worker.
  */
-const SEARCH_FIELD_MASK = 'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.priceLevel';
-const DETAILS_FIELD_MASK = 'id,displayName,formattedAddress,location,googleMapsUri,priceLevel';
+const SEARCH_FIELD_MASK = 'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.priceLevel,places.addressComponents';
+const DETAILS_FIELD_MASK = 'id,displayName,formattedAddress,location,googleMapsUri,priceLevel,addressComponents';
 function json(data, status = 200, origin) {
     return new Response(JSON.stringify(data), {
         status,
@@ -83,7 +83,27 @@ function toWorkerPlace(place) {
     const googleMapsUrl = typeof place.googleMapsUri === 'string' && place.googleMapsUri
         ? place.googleMapsUri
         : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}&query_place_id=${encodeURIComponent(id)}`;
-    return { placeId: id, name, address, lat, lng, googleMapsUrl, priceLevel: mapPriceLevel(place.priceLevel) };
+    const addressComponents = Array.isArray(place.addressComponents)
+        ? place.addressComponents
+            .map((c) => ({
+            longText: typeof c.longText === 'string' ? c.longText : '',
+            shortText: typeof c.shortText === 'string' ? c.shortText : '',
+            types: Array.isArray(c.types)
+                ? c.types.filter((t) => typeof t === 'string')
+                : [],
+        }))
+            .filter((c) => c.longText || c.shortText)
+        : [];
+    return {
+        placeId: id,
+        name,
+        address,
+        lat,
+        lng,
+        googleMapsUrl,
+        priceLevel: mapPriceLevel(place.priceLevel),
+        ...(addressComponents.length > 0 ? { addressComponents } : {}),
+    };
 }
 async function googleFetch(env, url, body, fieldMask) {
     const headers = {
