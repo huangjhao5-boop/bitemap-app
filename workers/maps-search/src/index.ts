@@ -36,12 +36,15 @@ interface WorkerPlace {
   lng: number;
   googleMapsUrl: string;
   priceLevel: '$' | '$$' | '$$$' | '$$$$';
+  /** Structured address parts (admin area / locality) so the app can derive
+   * the prefecture/city without guessing from the romaji formattedAddress. */
+  addressComponents?: Array<{ longText: string; shortText: string; types: string[] }>;
 }
 
 const SEARCH_FIELD_MASK =
-  'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.priceLevel';
+  'places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.priceLevel,places.addressComponents';
 const DETAILS_FIELD_MASK =
-  'id,displayName,formattedAddress,location,googleMapsUri,priceLevel';
+  'id,displayName,formattedAddress,location,googleMapsUri,priceLevel,addressComponents';
 
 function json(data: unknown, status = 200, origin?: string): Response {
   return new Response(JSON.stringify(data), {
@@ -103,7 +106,27 @@ function toWorkerPlace(place: Record<string, unknown>): WorkerPlace | null {
     typeof place.googleMapsUri === 'string' && place.googleMapsUri
       ? place.googleMapsUri
       : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}&query_place_id=${encodeURIComponent(id)}`;
-  return { placeId: id, name, address, lat, lng, googleMapsUrl, priceLevel: mapPriceLevel(place.priceLevel) };
+  const addressComponents = Array.isArray(place.addressComponents)
+    ? (place.addressComponents as Array<Record<string, unknown>>)
+        .map((c) => ({
+          longText: typeof c.longText === 'string' ? c.longText : '',
+          shortText: typeof c.shortText === 'string' ? c.shortText : '',
+          types: Array.isArray(c.types)
+            ? c.types.filter((t): t is string => typeof t === 'string')
+            : [],
+        }))
+        .filter((c) => c.longText || c.shortText)
+    : [];
+  return {
+    placeId: id,
+    name,
+    address,
+    lat,
+    lng,
+    googleMapsUrl,
+    priceLevel: mapPriceLevel(place.priceLevel),
+    ...(addressComponents.length > 0 ? { addressComponents } : {}),
+  };
 }
 
 async function googleFetch(
