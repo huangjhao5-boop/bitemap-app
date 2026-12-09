@@ -477,6 +477,78 @@ export function getCountryCodeByCity(city: string): string {
 }
 
 // 🧭 Smart Universal City & District Detection (Dynamic Regex for Japan, Taiwan & Global)
+// 🇯🇵 日本都道府縣羅馬拼音 → 日文標籤對照
+// Google 回的地址常是羅馬拼音（例："Tamurachō, Kameyama, Mie 519-0213日本"），
+// 漢字正則認不得，先用這張表對回來，不要掉進東京都 fallback。
+export const ROMAJI_PREFECTURE_JA: Record<string, string> = {
+  hokkaido: '北海道',
+  aomori: '青森縣',
+  iwate: '岩手縣',
+  miyagi: '宮城縣',
+  akita: '秋田縣',
+  yamagata: '山形縣',
+  fukushima: '福島縣',
+  ibaraki: '茨城縣',
+  tochigi: '栃木縣',
+  gunma: '群馬縣',
+  saitama: '埼玉縣',
+  chiba: '千葉縣',
+  tokyo: '東京都',
+  kanagawa: '神奈川縣',
+  niigata: '新潟縣',
+  toyama: '富山縣',
+  ishikawa: '石川縣',
+  fukui: '福井縣',
+  yamanashi: '山梨縣',
+  nagano: '長野縣',
+  gifu: '岐阜縣',
+  shizuoka: '靜岡縣',
+  aichi: '愛知縣',
+  mie: '三重縣',
+  shiga: '滋賀縣',
+  kyoto: '京都府',
+  osaka: '大阪府',
+  hyogo: '兵庫縣',
+  nara: '奈良縣',
+  wakayama: '和歌山縣',
+  tottori: '鳥取縣',
+  shimane: '島根縣',
+  okayama: '岡山縣',
+  hiroshima: '廣島縣',
+  yamaguchi: '山口縣',
+  tokushima: '德島縣',
+  kagawa: '香川縣',
+  ehime: '愛媛縣',
+  kochi: '高知縣',
+  fukuoka: '福岡縣',
+  saga: '佐賀縣',
+  nagasaki: '長崎縣',
+  kumamoto: '熊本縣',
+  oita: '大分縣',
+  miyazaki: '宮崎縣',
+  kagoshima: '鹿兒島縣',
+  okinawa: '沖繩縣',
+};
+
+function normalizeRomaji(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[āáàä]/g, 'a')
+    .replace(/[ēéèë]/g, 'e')
+    .replace(/[īíìï]/g, 'i')
+    .replace(/[ōóòö]/g, 'o')
+    .replace(/[ūúùü]/g, 'u');
+}
+
+/** 從羅馬拼音文字中找出日本都道府縣，找不到回 null。*/
+export function detectRomajiPrefecture(text: string): string | null {
+  const norm = normalizeRomaji(text);
+  for (const [romaji, label] of Object.entries(ROMAJI_PREFECTURE_JA)) {
+    if (new RegExp(`\\b${romaji}\\b`).test(norm)) return label;
+  }
+  return null;
+}
+
 export function detectCity(addrText: string, fallback: string = '台北市'): string {
   if (!addrText || !addrText.trim()) return fallback;
   const text = addrText.replace(/臺/g, '台');
@@ -560,7 +632,16 @@ export function detectCity(addrText: string, fallback: string = '台北市'): st
   if (text.includes('澳門') || text.includes('Macau')) return '澳門';
   if (text.includes('曼谷') || text.includes('Bangkok')) return '曼谷';
 
+  // Romaji Japanese prefecture (e.g. Google's zh-TW formattedAddress
+  // "1829-1 Tamurachō, Kameyama, Mie 519-0213日本"): the kanji parsers above
+  // can't read it, so map it back before the Tokyo fallback below.
+  const romajiPref = detectRomajiPrefecture(text);
+  if (romajiPref) return romajiPref;
+
   if (text.includes('日本') || text.includes('Japan') || text.includes('JP') || /[ぁ-んァ-ヶ]/.test(text)) {
+    // A caller that passed '' explicitly (result mapping) means
+    // "unknown stays blank" — don't invent 東京都 for a shop we couldn't place.
+    if (fallback === '') return '';
     return '東京都';
   }
 

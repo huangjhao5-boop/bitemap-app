@@ -1,4 +1,4 @@
-import { detectCity, CITY_COORDS } from './geo';
+import { detectCity, detectRomajiPrefecture, CITY_COORDS } from './geo';
 import { loadFirebaseModules } from './firebase';
 export { detectCity };
 
@@ -35,6 +35,7 @@ interface MapsWorkerPlace {
   lng: number;
   googleMapsUrl: string;
   priceLevel: '$' | '$$' | '$$$' | '$$$$';
+  addressComponents?: Array<{ longText: string; shortText: string; types: string[] }>;
 }
 
 async function getMapsWorkerToken(): Promise<string | null> {
@@ -56,7 +57,16 @@ async function getMapsWorkerToken(): Promise<string | null> {
 
 function toPlaceSearchResult(place: MapsWorkerPlace): PlaceSearchResult | null {
   if (!place.name || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)) return null;
-  const city = detectCity(`${place.address} ${place.name}`, '');
+  // Prefer the structured admin area (e.g. "Mie") over guessing from the
+  // romaji formattedAddress — romaji can't be parsed by the kanji parsers
+  // and used to fall through to 東京都.
+  const adminArea =
+    place.addressComponents?.find((c) => c.types?.includes('administrative_area_level_1'))
+      ?.longText ?? '';
+  const adminCity = adminArea
+    ? detectRomajiPrefecture(adminArea) || detectCity(adminArea, '')
+    : '';
+  const city = adminCity || detectCity(`${place.address} ${place.name}`, '');
   return {
     id: `gmaps_${place.placeId}`,
     name: place.name,
